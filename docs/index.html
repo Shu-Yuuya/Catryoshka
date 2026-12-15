@@ -156,14 +156,108 @@ ${i%2?`<path d="M93 121 Q107 99 121 121" stroke="${i===3?ink:'#321f1e'}" stroke-
 <path d="M44 206 Q160 232 276 206" stroke="${gold}" stroke-width="5" fill="none"/>
 ${both(`<rect x="79" y="179" width="44" height="33" rx="16" fill="${cream}" stroke="#854625" stroke-width="2.5"/><path d="M94 211v-9 M107 211v-9" stroke="#bd8561" stroke-width="3" stroke-linecap="round"/>`)}
 ${flower(160,204,.88,gold)}`}</svg>`}
-function note(k){
-if(!enabled||!window.AudioContext)return
-ctx??=new AudioContext()
-let t=ctx.currentTime,o=ctx.createOscillator(),g=ctx.createGain()
-o.type='sine';o.frequency.value=[392,494,587,659,784,988,1175][k]
-g.gain.setValueAtTime(.14,t);g.gain.exponentialRampToValueAtTime(.0001,t+.45)
-o.connect(g).connect(ctx.destination);o.start();o.stop(t+.46)
+const tones=[392,494,587,659,784,988,1175]
+const appleMobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)
+const AudioEngine=window.AudioContext||window.webkitAudioContext
+let blocked=false,sessionOwned=false,unlocked=false,prime=false,mediaOnly=!AudioEngine,epoch=0
+const activeNotes=new Set(),players=[],clips=[]
+function audioStatus(failed){
+ if(blocked!==failed){blocked=failed;soundLabel()}
 }
+function mediaSession(on){
+ if(!appleMobile)return
+ try{
+  const s=navigator.audioSession
+  if(!s){mediaOnly=true;return}
+  if(on&&s.type!=='playback'){s.type='playback';sessionOwned=true}
+  if(!on&&sessionOwned){s.type='auto';sessionOwned=false}
+ }catch{mediaOnly=true}
+}
+function wakeAudio(){
+ if(!enabled||document.hidden)return
+ unlocked=true;mediaSession(true)
+ if(mediaOnly)return
+ try{
+  if(!ctx||ctx.state==='closed'){ctx=new AudioEngine();prime=false}
+  if(ctx.state!=='running')ctx.resume().catch(()=>{})
+  if(!prime){
+   const b=ctx.createBufferSource()
+   b.buffer=ctx.createBuffer(1,1,ctx.sampleRate);b.connect(ctx.destination)
+   b.start();prime=true
+  }
+ }catch{mediaOnly=true}
+}
+// Generate the same chime as PCM for browsers without usable Web Audio.
+function wav(k){
+ if(clips[k])return clips[k]
+ const rate=24000,n=10800,buffer=new ArrayBuffer(44+2*n),v=new DataView(buffer)
+ function str(at,s){for(let j=0;j<s.length;j++)v.setUint8(at+j,s.charCodeAt(j))}
+ str(0,'RIFF');v.setUint32(4,36+n*2,true);str(8,'WAVEfmt ')
+ v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true)
+ v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true)
+ str(36,'data');v.setUint32(40,n*2,true)
+ for(let j=0;j<n;j++){
+  const t=j/rate
+  v.setInt16(44+2*j,6800*Math.min(1,t/.004)*Math.exp(-16*t)*Math.sin(2*Math.PI*tones[k]*t),true)
+ }
+ return clips[k]=URL.createObjectURL(new Blob([buffer],{type:'audio/wav'}))
+}
+function mediaNote(k){
+ const id=epoch
+ try{
+  let a=players.find(p=>p.paused||p.ended)
+  if(!a){if(players.length>=5)a=players.shift();else a=new Audio();players.push(a)}
+  a.src=wav(k)
+  a.play().then(()=>{if(id===epoch)audioStatus(false)}).catch(err=>{if(id===epoch&&err.name!=='AbortError')audioStatus(true)})
+ }catch{audioStatus(true)}
+}
+function silence(){
+ epoch++
+ for(const a of players)a.pause()
+ for(const o of activeNotes){try{o.stop()}catch{}}
+ activeNotes.clear();prime=false
+ if(ctx?.state==='running')ctx.suspend().catch(()=>{})
+ mediaSession(false)
+}
+function note(k){
+ if(!enabled||document.hidden)return
+ wakeAudio()
+ if(mediaOnly){mediaNote(k);return}
+ const id=epoch,a=ctx
+ function play(){
+  if(id!==epoch||!enabled||document.hidden)return
+  if(a.state!=='running'){mediaNote(k);return}
+  try{
+   let t=a.currentTime,o=a.createOscillator(),g=a.createGain()
+   o.frequency.value=tones[k]
+   g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.21,t+.004)
+   g.gain.exponentialRampToValueAtTime(.0001,t+.45)
+   o.connect(g).connect(a.destination);activeNotes.add(o)
+   o.onended=()=>{activeNotes.delete(o);o.disconnect();g.disconnect()}
+   o.start(t);o.stop(t+.46);audioStatus(false)
+  }catch{mediaNote(k)}
+ }
+ if(a.state==='running')play()
+ else{
+  let handled=false
+  function once(){if(!handled){handled=true;play()}}
+  a.resume().then(once,once);setTimeout(once,180)
+ }
+}
+function unlockGesture(e){
+ if(e.target===$('sound'))return
+ if(enabled&&(!unlocked||(!mediaOnly&&ctx?.state!=='running')||!prime))wakeAudio()
+}
+for(const name of ['touchstart','touchend','pointerdown','pointerup','click','keydown'])
+ document.addEventListener(name,unlockGesture,{capture:true,passive:true})
+function foreground(){
+ if(document.hidden){if(unlocked)silence()}
+ else if(unlocked&&enabled)wakeAudio()
+}
+document.addEventListener('visibilitychange',foreground)
+window.addEventListener('pageshow',foreground)
+window.addEventListener('pagehide',silence)
+
 
 const C=$('c'),g=C.getContext('2d'),PI=Math.PI,{cos,sin,min,max,abs,pow}=Math
 const skins=cats.map((_,i)=>i)
@@ -292,7 +386,7 @@ const inside=cats.map(()=>null),lift=cats.map(()=>0)
 const tabs=Array.from($('levels').children)
 const cnNames=cats.map(c=>c[0]),cnStages=stages.map(c=>c.name)
 const jpNames=['カキ','ミント','マロン','モモ','ゴマ','モチ','ブドウ']
-function soundLabel(){$('sound').textContent=enabled?tr('♫ 音效开','♫ 効果音オン'):tr('♪ 音效关','♪ 効果音オフ')}
+function soundLabel(){$('sound').textContent=enabled&&blocked?tr('点此恢复声音','音を再開'):enabled?tr('♫ 音效开','♫ 効果音オン'):tr('♪ 音效关','♪ 効果音オフ')}
 function language(){
  $('showcase').textContent=tr('鉴赏','鑑賞')
  $('leave').textContent=tr('‹ 回到游戏','‹ ゲームに戻る')
@@ -607,7 +701,7 @@ C.ondblclick=e=>{
  started??=performance.now();arrange(ids)
 }
 C.onpointercancel=cancel;C.onlostpointercapture=cancel
-$('sound').onclick=()=>{enabled=!enabled;soundLabel();note(0)}
+$('sound').onclick=()=>{if(!blocked)enabled=!enabled;blocked=false;soundLabel();if(enabled)note(0);else silence()}
 function resize(){
  let d=min(2,1920/innerWidth,1600/innerHeight)
  W=C.width=Math.round(innerWidth*d);H=C.height=Math.round(innerHeight*d)
