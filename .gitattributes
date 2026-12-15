@@ -1,0 +1,5 @@
+docs/index.html -text
+*.exe binary
+*.ico binary
+*.png binary
+windows/Launcher.cs -text
